@@ -1,5 +1,6 @@
 package com.pulse.api.transaction.dto;
 
+import com.pulse.api.transaction.domain.RiskLevel;
 import com.pulse.api.transaction.domain.TransactionStatus;
 import com.pulse.api.transaction.domain.TransactionType;
 
@@ -15,6 +16,7 @@ public record TransactionResponse(
         String currency,
         TransactionType transactionType,
         TransactionStatus status,
+        RiskLevel riskLevel,
         Instant createdAt
 ) {
 }

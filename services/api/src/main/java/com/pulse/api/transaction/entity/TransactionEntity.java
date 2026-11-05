@@ -54,7 +54,8 @@ public class TransactionEntity {
     private Instant createdAt;
 
     // Needed By JPA
-    protected TransactionEntity(){}
+    protected TransactionEntity() {
+    }
 
     public TransactionEntity(
             String transactionReference,
@@ -73,7 +74,7 @@ public class TransactionEntity {
     }
 
     @PrePersist
-    protected void onCreate(){
+    protected void onCreate() {
         this.createdAt = Instant.now();
     }
 
@@ -115,5 +116,15 @@ public class TransactionEntity {
 
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    public void applyRiskAssessment(RiskLevel riskLevel) {
+        this.riskLevel = riskLevel;
+
+        if (riskLevel == RiskLevel.HIGH || riskLevel == RiskLevel.CRITICAL) {
+            this.status = TransactionStatus.FLAGGED;
+        } else {
+            this.status = TransactionStatus.APPROVED;
+        }
     }
 }

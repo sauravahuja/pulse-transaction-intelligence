@@ -1,5 +1,6 @@
 package com.pulse.api.transaction.specification;
 
+import com.pulse.api.transaction.domain.RiskLevel;
 import com.pulse.api.transaction.domain.TransactionStatus;
 import com.pulse.api.transaction.domain.TransactionType;
 import com.pulse.api.transaction.entity.TransactionEntity;
@@ -31,6 +32,10 @@ public class TransactionSpecification {
 
     public static Specification<TransactionEntity> createdAtBeforeOrEqualTo(Instant to) {
         return (root, query, criteriaBuilder) -> criteriaBuilder.lessThanOrEqualTo(root.get("createdAt"), to);
+    }
+
+    public static Specification<TransactionEntity> hasRiskLevel(RiskLevel riskLevel) {
+        return ((root, query, criteriaBuilder) -> criteriaBuilder.equal(root.get("riskLevel"), riskLevel));
     }
 
 }

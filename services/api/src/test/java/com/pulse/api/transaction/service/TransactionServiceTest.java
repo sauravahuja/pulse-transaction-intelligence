@@ -2,6 +2,14 @@ package com.pulse.api.transaction.service;
 
 import com.pulse.api.common.exception.DuplicateTransactionException;
 import com.pulse.api.common.exception.TransactionNotFoundException;
+import com.pulse.api.risk.domain.RiskEvaluationResult;
+import com.pulse.api.risk.domain.RiskRuleResult;
+import com.pulse.api.risk.engine.RiskEngine;
+import com.pulse.api.risk.entity.RiskEvaluationEntity;
+import com.pulse.api.risk.repository.RiskEvaluationRepository;
+import com.pulse.api.risk.repository.RiskRuleHitRepository;
+import com.pulse.api.transaction.domain.RiskLevel;
+import com.pulse.api.transaction.domain.TransactionStatus;
 import com.pulse.api.transaction.domain.TransactionType;
 import com.pulse.api.transaction.entity.TransactionEntity;
 import com.pulse.api.transaction.repository.TransactionRepository;
@@ -16,6 +24,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -34,9 +43,24 @@ public class TransactionServiceTest {
 
     private UUID transactionId;
 
+    @Mock
+    private RiskEngine riskEngine;
+
+    @Mock
+    private RiskEvaluationRepository riskEvaluationRepository;
+
+    @Mock
+    private RiskRuleHitRepository riskRuleHitRepository;
+
     @BeforeEach
-    void setup() {
+    void setUp() {
         transactionId = UUID.randomUUID();
+        transactionService = new TransactionService(
+                transactionRepository,
+                riskEngine,
+                riskEvaluationRepository,
+                riskRuleHitRepository
+        );
     }
 
     @Test
@@ -67,13 +91,38 @@ public class TransactionServiceTest {
 
     @Test
     void createTransaction_shouldSaveTransaction_whenInputIsValid() {
+
         UUID accountId = UUID.randomUUID();
         BigDecimal amount = new BigDecimal("2500.0000");
 
-        when(transactionRepository.existsByTransactionReference("TXN-20001")).thenReturn(false);
-        when(transactionRepository.save(any(TransactionEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(transactionRepository.existsByTransactionReference("TXN-20001"))
+                .thenReturn(false);
 
-        TransactionEntity result = transactionService.createTransaction(" TXN-20001 ", accountId, amount, " inr ", TransactionType.DEBIT);
+        // Mock risk evaluation
+        RiskEvaluationResult evaluation = new RiskEvaluationResult(
+                0,
+                RiskLevel.LOW,
+                List.of()
+        );
+
+        when(riskEngine.evaluate(any(TransactionEntity.class)))
+                .thenReturn(evaluation);
+
+        // Mock transaction persistence
+        when(transactionRepository.save(any(TransactionEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        // Mock risk evaluation persistence
+        when(riskEvaluationRepository.save(any(RiskEvaluationEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        TransactionEntity result = transactionService.createTransaction(
+                " TXN-20001 ",
+                accountId,
+                amount,
+                " inr ",
+                TransactionType.DEBIT
+        );
 
         assertEquals("TXN-20001", result.getTransactionReference());
         assertEquals(accountId, result.getAccountId());
@@ -81,8 +130,14 @@ public class TransactionServiceTest {
         assertEquals("INR", result.getCurrency());
         assertEquals(TransactionType.DEBIT, result.getTransactionType());
 
+        assertEquals(RiskLevel.LOW, result.getRiskLevel());
+        assertEquals(TransactionStatus.APPROVED, result.getStatus());
+
         verify(transactionRepository).existsByTransactionReference("TXN-20001");
+        verify(riskEngine).evaluate(any(TransactionEntity.class));
         verify(transactionRepository).save(any(TransactionEntity.class));
+        verify(riskEvaluationRepository).save(any(RiskEvaluationEntity.class));
+        verify(riskRuleHitRepository, never()).saveAll(anyList());
     }
 
     @Test
@@ -155,6 +210,85 @@ public class TransactionServiceTest {
         TransactionNotFoundException exception = assertThrows(TransactionNotFoundException.class, () -> transactionService.getTransactionByReference(reference));
         assertEquals("Transaction not found with reference: " + reference, exception.getMessage());
         verify(transactionRepository).findByTransactionReference(reference);
+    }
+
+    @Test
+    void shouldCreateApprovedTransactionForLowRisk() {
+
+        UUID accountId = UUID.randomUUID();
+
+        RiskEvaluationResult evaluation = new RiskEvaluationResult(
+                0,
+                RiskLevel.LOW,
+                List.of()
+        );
+
+        when(riskEngine.evaluate(any(TransactionEntity.class)))
+                .thenReturn(evaluation);
+
+        when(transactionRepository.save(any(TransactionEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        when(riskEvaluationRepository.save(any(RiskEvaluationEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        TransactionEntity result = transactionService.createTransaction(
+                "TXN-LOW-001",
+                accountId,
+                new BigDecimal("1000"),
+                "INR",
+                TransactionType.DEBIT
+        );
+
+        assertEquals(RiskLevel.LOW, result.getRiskLevel());
+        assertEquals(TransactionStatus.APPROVED, result.getStatus());
+
+        verify(transactionRepository).save(any(TransactionEntity.class));
+        verify(riskEvaluationRepository).save(any(RiskEvaluationEntity.class));
+        verify(riskRuleHitRepository, never()).saveAll(anyList());
+    }
+
+    @Test
+    void shouldFlagTransactionForHighRisk() {
+
+        UUID accountId = UUID.randomUUID();
+
+        RiskRuleResult rule = new RiskRuleResult(
+                "HIGH_AMOUNT",
+                "High Amount Rule",
+                50,
+                "Transaction amount exceeded the configured threshold."
+        );
+
+        RiskEvaluationResult evaluation = new RiskEvaluationResult(
+                50,
+                RiskLevel.HIGH,
+                List.of(rule)
+        );
+
+        when(riskEngine.evaluate(any(TransactionEntity.class)))
+                .thenReturn(evaluation);
+
+        when(transactionRepository.save(any(TransactionEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        when(riskEvaluationRepository.save(any(RiskEvaluationEntity.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        TransactionEntity result = transactionService.createTransaction(
+                "TXN-HIGH-001",
+                accountId,
+                new BigDecimal("150000"),
+                "INR",
+                TransactionType.DEBIT
+        );
+
+        assertEquals(RiskLevel.HIGH, result.getRiskLevel());
+        assertEquals(TransactionStatus.FLAGGED, result.getStatus());
+
+        verify(transactionRepository).save(any(TransactionEntity.class));
+        verify(riskEvaluationRepository).save(any(RiskEvaluationEntity.class));
+        verify(riskRuleHitRepository).saveAll(anyList());
     }
 
 }

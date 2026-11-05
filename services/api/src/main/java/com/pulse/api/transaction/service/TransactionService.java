@@ -2,8 +2,19 @@ package com.pulse.api.transaction.service;
 
 import com.pulse.api.common.exception.DuplicateTransactionException;
 import com.pulse.api.common.exception.TransactionNotFoundException;
+import com.pulse.api.risk.domain.RiskEvaluationResult;
+import com.pulse.api.risk.dto.RiskAssessmentResponse;
+import com.pulse.api.risk.dto.RiskRuleHitResponse;
+import com.pulse.api.risk.engine.RiskEngine;
+import com.pulse.api.risk.entity.RiskEvaluationEntity;
+import com.pulse.api.risk.entity.RiskRuleHitEntity;
+import com.pulse.api.risk.repository.RiskEvaluationRepository;
+import com.pulse.api.risk.repository.RiskRuleHitRepository;
+import com.pulse.api.transaction.domain.RiskLevel;
 import com.pulse.api.transaction.domain.TransactionStatus;
 import com.pulse.api.transaction.domain.TransactionType;
+import com.pulse.api.transaction.dto.PageResponse;
+import com.pulse.api.transaction.dto.TransactionResponse;
 import com.pulse.api.transaction.entity.TransactionEntity;
 import com.pulse.api.transaction.repository.TransactionRepository;
 import com.pulse.api.transaction.specification.TransactionSpecification;
@@ -15,15 +26,27 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
 @Service
 public class TransactionService {
     private final TransactionRepository transactionRepository;
+    private final RiskEngine riskEngine;
+    private final RiskEvaluationRepository riskEvaluationRepository;
+    private final RiskRuleHitRepository riskRuleHitRepository;
 
-    public TransactionService(TransactionRepository transactionRepository) {
+    public TransactionService(
+            TransactionRepository transactionRepository,
+            RiskEngine riskEngine,
+            RiskEvaluationRepository riskEvaluationRepository,
+            RiskRuleHitRepository riskRuleHitRepository
+    ) {
         this.transactionRepository = transactionRepository;
+        this.riskEngine = riskEngine;
+        this.riskEvaluationRepository = riskEvaluationRepository;
+        this.riskRuleHitRepository = riskRuleHitRepository;
     }
 
     @Transactional
@@ -59,7 +82,34 @@ public class TransactionService {
 
         TransactionEntity transaction = new TransactionEntity(transactionReference, accountId, amount, currency, transactionType);
 
-        return transactionRepository.save(transaction);
+        // Evaluate
+        RiskEvaluationResult evaluation = riskEngine.evaluate(transaction);
+
+        // Update transaction's latest risk level and status
+        transaction.applyRiskAssessment(evaluation.riskLevel());
+
+        // Save the transaction
+        TransactionEntity savedTransaction = transactionRepository.save(transaction);
+
+        // Create Risk Evaluation record
+        RiskEvaluationEntity riskEvaluation = new RiskEvaluationEntity(savedTransaction, evaluation.riskScore(), evaluation.riskLevel(), "risk-engine-v1");
+
+        // Save the Evaluation
+        RiskEvaluationEntity saveEvaluation = riskEvaluationRepository.save(riskEvaluation);
+
+        // Converting rules triggered to database entity
+        List<RiskRuleHitEntity> ruleHits = evaluation.triggeredRules()
+                .stream()
+                .map(rule -> new RiskRuleHitEntity(saveEvaluation, rule.ruleCode(), rule.ruleName(), rule.scoreContribution(), rule.explanation()))
+                .toList();
+
+        // Save all triggered rule records
+        if(!ruleHits.isEmpty()){
+            riskRuleHitRepository.saveAll(ruleHits);
+        }
+
+        return savedTransaction;
+
     }
 
     @Transactional(readOnly = true)
@@ -98,6 +148,80 @@ public class TransactionService {
         }
         if (to != null) {
             specification = specification.and(TransactionSpecification.createdAtBeforeOrEqualTo(to));
+        }
+        return transactionRepository.findAll(specification, pageable);
+    }
+
+    @Transactional(readOnly = true)
+    public RiskAssessmentResponse getLatestRiskAssessment(UUID transactionId) {
+
+        RiskEvaluationEntity evaluation = riskEvaluationRepository
+                .findFirstByTransaction_IdOrderByEvaluatedAtDesc(transactionId)
+                .orElseThrow(() -> new IllegalStateException(
+                        "Risk evaluation not found for transaction: " + transactionId
+                ));
+
+        List<RiskRuleHitResponse> triggeredRules = riskRuleHitRepository
+                .findAllByRiskEvaluation_Id(evaluation.getId())
+                .stream()
+                .map(rule -> new RiskRuleHitResponse(
+                        rule.getRuleCode(),
+                        rule.getRuleName(),
+                        rule.getScoreContribution(),
+                        rule.getExplanation()
+                ))
+                .toList();
+
+        return new RiskAssessmentResponse(
+                evaluation.getId(),
+                evaluation.getRiskScore(),
+                evaluation.getRiskLevel(),
+                evaluation.getEngineVersion(),
+                evaluation.getEvaluatedAt(),
+                triggeredRules
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public List<RiskAssessmentResponse> getRiskEvaluationHistory(UUID transactionId) {
+
+        // Verify that the transaction exists
+        getTransactionById(transactionId);
+
+        return riskEvaluationRepository
+                .findAllByTransaction_IdOrderByEvaluatedAtDesc(transactionId)
+                .stream()
+                .map(evaluation -> {
+                    List<RiskRuleHitResponse> triggeredRules =
+                            riskRuleHitRepository
+                                    .findAllByRiskEvaluation_Id(evaluation.getId())
+                                    .stream()
+                                    .map(rule -> new RiskRuleHitResponse(
+                                            rule.getRuleCode(),
+                                            rule.getRuleName(),
+                                            rule.getScoreContribution(),
+                                            rule.getExplanation()
+                                    ))
+                                    .toList();
+
+                    return new RiskAssessmentResponse(
+                            evaluation.getId(),
+                            evaluation.getRiskScore(),
+                            evaluation.getRiskLevel(),
+                            evaluation.getEngineVersion(),
+                            evaluation.getEvaluatedAt(),
+                            triggeredRules
+                    );
+                })
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public Page<TransactionEntity> getFlaggedTransactions(RiskLevel riskLevel, Pageable pageable){
+        Specification<TransactionEntity> specification = Specification.unrestricted();
+        specification = Specification.where(TransactionSpecification.hasStatus(TransactionStatus.FLAGGED));
+        if(riskLevel != null){
+            specification = specification.and(TransactionSpecification.hasRiskLevel(riskLevel));
         }
         return transactionRepository.findAll(specification, pageable);
     }
