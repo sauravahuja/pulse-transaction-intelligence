@@ -2,6 +2,7 @@ package com.pulse.api.transaction.service;
 
 import com.pulse.api.common.exception.DuplicateTransactionException;
 import com.pulse.api.common.exception.TransactionNotFoundException;
+import com.pulse.api.investigation.service.InvestigationService;
 import com.pulse.api.risk.domain.RiskEvaluationResult;
 import com.pulse.api.risk.dto.RiskAssessmentResponse;
 import com.pulse.api.risk.dto.RiskRuleHitResponse;
@@ -36,17 +37,20 @@ public class TransactionService {
     private final RiskEngine riskEngine;
     private final RiskEvaluationRepository riskEvaluationRepository;
     private final RiskRuleHitRepository riskRuleHitRepository;
+    private final InvestigationService investigationService;
 
     public TransactionService(
             TransactionRepository transactionRepository,
             RiskEngine riskEngine,
             RiskEvaluationRepository riskEvaluationRepository,
-            RiskRuleHitRepository riskRuleHitRepository
+            RiskRuleHitRepository riskRuleHitRepository,
+            InvestigationService investigationService
     ) {
         this.transactionRepository = transactionRepository;
         this.riskEngine = riskEngine;
         this.riskEvaluationRepository = riskEvaluationRepository;
         this.riskRuleHitRepository = riskRuleHitRepository;
+        this.investigationService = investigationService;
     }
 
     @Transactional
@@ -107,6 +111,8 @@ public class TransactionService {
         if(!ruleHits.isEmpty()){
             riskRuleHitRepository.saveAll(ruleHits);
         }
+
+        investigationService.openInvestigationIfAbsent(savedTransaction, "SYSTEM");
 
         return savedTransaction;
 
